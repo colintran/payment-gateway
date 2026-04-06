@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+
+    <!-- Suppress OTLP export noise locally when no collector is running.
+         In all other profiles (staging, production) the errors remain visible
+         so misconfiguration or network issues are caught early. -->
+    <springProfile name="localdev">
+        <logger name="io.opentelemetry.exporter" level="OFF" additivity="false"/>
+    </springProfile>
+</configuration>

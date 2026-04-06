@@ -1,4 +1,4 @@
-package com.checkout.payment.gateway.model;
+package com.checkout.payment.gateway.controller.model;
 
 public class ErrorResponse {
   private final String message;

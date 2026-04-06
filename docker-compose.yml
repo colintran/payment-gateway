@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   bank_simulator:
     container_name: bank_simulator
@@ -12,4 +10,25 @@ services:
       - type: bind
         source: ./imposters
         target: /imposters
-      
+
+  payment_gateway:
+    container_name: payment_gateway
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8090:8090"
+    environment:
+      # bank_simulator is the Docker internal hostname — not localhost
+      BANK_BASE_URL: http://bank_simulator:8080
+      SPRINGDOC_ENABLED: "true"
+      # not a real OTLP endpoint for now, change to otlp collector after adding one inside docker-compose
+      OTLP_ENDPOINT: http://localhost:4318/v1/traces
+    depends_on:
+      - bank_simulator
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/actuator/health || exit 1"]
+      interval: 2s
+      timeout: 1s
+      retries: 2
+      start_period: 10s

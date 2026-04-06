@@ -1,6 +1,7 @@
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '3.1.5'
+    id 'jacoco'
+    id 'org.springframework.boot' version '3.2.5'
     id 'io.spring.dependency-management' version '1.0.15.RELEASE'
 }
 
@@ -17,11 +18,152 @@ repositories {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.2.0'
+    implementation 'org.mapstruct:mapstruct:1.5.5.Final'
+    compileOnly 'org.projectlombok:lombok'
+    testCompileOnly 'org.projectlombok:lombok'
 
+    annotationProcessor 'org.projectlombok:lombok'
+    annotationProcessor 'org.mapstruct:mapstruct-processor:1.5.5.Final'
+    testAnnotationProcessor 'org.projectlombok:lombok'
+
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+    implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    developmentOnly 'org.springframework.boot:spring-boot-devtools'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+    finalizedBy jacocoTestReport
+}
+
+jacoco {
+    toolVersion = '0.8.11'
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+        csv.required = false
+    }
+    afterEvaluate {
+        classDirectories.setFrom(files(classDirectories.files.collect {
+            fileTree(dir: it, exclude: [
+                // Entry point — no logic to cover
+                'com/checkout/payment/gateway/PaymentGatewayApplication.class',
+                // Spring config boilerplate
+                'com/checkout/payment/gateway/configuration/**',
+                // MapStruct-generated implementations (keep mapper interfaces, exclude only generated *Impl classes)
+                '**/*MapperImpl.class',
+                // Lombok-generated POJOs / DTOs
+                'com/checkout/payment/gateway/core/model/**',
+                'com/checkout/payment/gateway/controller/model/**',
+                'com/checkout/payment/gateway/repository/model/**',
+                'com/checkout/payment/gateway/apiprovider/model/**'
+            ])
+        }))
+    }
+}
+
+jacocoTestCoverageVerification {
+    dependsOn jacocoTestReport
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.95
+            }
+        }
+        rule {
+            limit {
+                counter = 'METHOD'
+                value = 'COVEREDRATIO'
+                minimum = 0.95
+            }
+        }
+    }
+    afterEvaluate {
+      fileTree(dir: it, exclude: [
+          'com/checkout/payment/gateway/PaymentGatewayApplication.class',
+          'com/checkout/payment/gateway/configuration/**',
+          '**/*MapperImpl.class',
+          'com/checkout/payment/gateway/core/model/**',
+          'com/checkout/payment/gateway/controller/model/**',
+          'com/checkout/payment/gateway/repository/model/**',
+          'com/checkout/payment/gateway/apiprovider/model/**',
+      ])
+      classDirectories.setFrom(files(classDirectories.files.collect {
+        }))
+    }
+}
+
+check.dependsOn jacocoTestCoverageVerification
+
+// ── Docker image build ────────────────────────────────────────────────────────
+// Automatically rebuilds the Docker image after every ./gradlew build so the
+// image is always in sync with the latest JAR.
+tasks.register('dockerBuild', Exec) {
+    group = 'build'
+    description = 'Rebuild the Docker image via docker-compose build.'
+    dependsOn bootJar
+    workingDir project.projectDir
+    commandLine 'docker-compose', 'build'
+}
+
+build.finalizedBy dockerBuild
+
+// ── E2E test task ─────────────────────────────────────────────────────────────
+// Usage:  ./gradlew e2eTest
+// CI:     builds JAR, spins up docker compose, waits for healthchecks, runs
+//         Python smoke tests, then always tears down regardless of outcome.
+tasks.register('e2eTest') {
+    group = 'verification'
+    description = 'Build JAR, spin up docker compose, run e2e smoke tests, tear down.'
+    dependsOn bootJar
+
+    doLast {
+        def composeCmd = ['docker-compose']
+        def projectDir  = project.projectDir.absolutePath
+        def gatewayUrl  = System.getenv('GATEWAY_URL') ?: 'http://localhost:8090'
+
+        // Always tear down — even if tests fail
+        def teardown = {
+            println '>>> docker-compose down'
+            exec {
+                workingDir projectDir
+                commandLine(*composeCmd, 'down', '--remove-orphans')
+            }
+        }
+
+        try {
+            println '>>> docker-compose build'
+            exec {
+                workingDir projectDir
+                commandLine(*composeCmd, 'build')
+            }
+
+            println '>>> docker-compose up -d --wait'
+            exec {
+                workingDir projectDir
+                // --wait waits for all healthchecks to pass
+                commandLine(*composeCmd, 'up', '-d', '--wait')
+            }
+
+            println '>>> running e2e tests'
+            exec {
+                workingDir projectDir
+                environment 'GATEWAY_URL', gatewayUrl
+                commandLine 'python3', 'scripts/e2e_test.py'
+            }
+
+        } finally {
+            teardown()
+        }
+    }
 }
